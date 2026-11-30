@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mobile or Residential? Three Questions That Actually Decide It</title>
+<meta name="description" content="Every proxy vendor page says &quot;mobile has better reputation, residential is cheaper.&quot; Both are true and neither is a decision.">
+<link rel="canonical" href="https://dev.to/iplight/mobile-or-residential-three-questions-that-actually-decide-it-33k8">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Mobile or Residential? Three Questions That Actually Decide It">
+<meta property="og:description" content="Every proxy vendor page says &quot;mobile has better reputation, residential is cheaper.&quot; Both are true and neither is a decision.">
+<meta property="og:url" content="https://luke22915-debug.github.io/iplight-proxy-guide/mobile-or-residential.html">
+<link rel="stylesheet" href="assets/style.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Mobile or Residential? Three Questions That Actually Decide It", "description": "Every proxy vendor page says \"mobile has better reputation, residential is cheaper.\" Both are true and neither is a decision.", "url": "https://luke22915-debug.github.io/iplight-proxy-guide/mobile-or-residential.html", "mainEntityOfPage": {"@type": "WebPage", "@id": "https://luke22915-debug.github.io/iplight-proxy-guide/mobile-or-residential.html"}, "isBasedOn": "https://dev.to/iplight/mobile-or-residential-three-questions-that-actually-decide-it-33k8", "author": {"@type": "Person", "name": "IPLight"}}</script>
+</head>
+<body>
+<header class="site"><div class="wrap">
+<a class="brand" href="index.html">Proxy Engineering Notes</a>
+<nav><a href="https://dev.to/iplight/series/47563">dev.to series</a><a href="https://www.iplight.net/">IPLight</a></nav>
+</div></header>
+<main><div class="wrap">
+<article>
+<h1>Mobile or Residential? Three Questions That Actually Decide It</h1>
+<div class="meta">Archived from <a href="https://dev.to/iplight/mobile-or-residential-three-questions-that-actually-decide-it-33k8">dev.to</a></div>
+<p>Every proxy vendor page says "mobile has better reputation, residential is cheaper." Both are true and neither is a decision. Here is the version that answers the question in about five minutes.</p>
+<hr />
+<h2>The distinction that matters</h2>
+<p>Residential and mobile are not tiers of the same product. They differ in exactly one property that affects your code:</p>
+<p><strong>A residential IP is a fixed line. A mobile IP is a handset behind carrier NAT.</strong></p>
+<p>Everything else follows. A fixed line can be up for weeks; a handset moves, drops, and gets reassigned. A fixed line's location is meaningful; a handset's location is approximate. A fixed line is cheap per gigabyte because it carries a lot of traffic; a handset is expensive because it carries very little.</p>
+<p>If your pipeline assumes stable long-lived identity, mobile will feel broken. If your pipeline assumes that a genuine handset is what the target wants to see, residential will never satisfy it, no matter how much you spend.</p>
+<h2>Question 1: does the target score the network, or the client?</h2>
+<p>This is the only question that reliably predicts which product you need.</p>
+<p>Targets score the network when they care about <em>who is asking</em>: classifieds, marketplaces, ticketing, social platforms, anything with an account system and a fraud team. For these, a datacenter ASN is a rejection, residential is acceptable, and mobile is the most forgiving.</p>
+<p>Targets score the client when they care about <em>how you ask</em>: TLS fingerprint, header order, JS execution, behaviour. For these, the IP is a tiebreaker at best. Swapping residential for mobile buys you almost nothing if your client looks like Python.</p>
+<p>A quick test that costs one request: hit the target from a datacenter IP with a browser-shaped client (real Chrome, no stealth patches). If it passes, the target is not scoring networks hard and residential is plenty. If it fails while a real phone on cellular passes, you are in the second category and no proxy tier will fix it.</p>
+<h2>Question 2: is the unit of work a page, or a session?</h2>
+<p>Mobile is priced and shaped around sessions. Carrier NAT gives you an exit for a window, then it may change. That is not a defect; it is what a phone does. Design around it and mobile is stable. Fight it and you get "mobile proxies are unreliable" forum posts.</p>
+<p>Ask what your unit of work is:</p>
+<ul>
+<li><strong>A single page fetch, independent of the last one.</strong> Rotating is native. Mobile is fine, residential is cheaper.</li>
+<li><strong>A flow with state: login, add to cart, checkout, paginate.</strong> You need stickiness for 5 minutes to an hour. This is where mobile actually earns its price, because the target sees one handset doing one coherent human sequence.</li>
+<li><strong>Long-lived identity across days.</strong> Neither product gives you this. Mobile windows top out around an hour; residential exits rotate too. If you need week-long identity, you want static ISP, not mobile.</li>
+</ul>
+<p>That third case is where teams overpay. They buy mobile expecting permanent identity, then discover the session resets, then add retry logic to paper over it, then blame the vendor.</p>
+<h2>Question 3: what is the actual cost per <em>successful</em> outcome?</h2>
+<p>Compare on list price and mobile always loses: residential typically starts around $1.20/GB, mobile around $2.00/GB for a 1 TB commit, dropping to roughly $0.80/GB at 50 TB.</p>
+<p>Compare on cost per successful result and the ranking can flip, for three reasons:</p>
+<ol>
+<li><strong>Retries are billed as traffic.</strong> A residential run with a 60% success rate costs 1.6x list. A mobile run at 90% costs 1.11x. At those numbers the gap narrows to almost nothing.</li>
+<li><strong>Page size differs by target, not by product.</strong> If your target serves 2 MB pages, mobile looks expensive per page because you are paying $2/GB for weight you did not need. If it serves 120 KB pages, the per-page difference is a rounding error.</li>
+<li><strong>Engineering time is a real line item.</strong> Mobile's session model forces you to build a session pool and an exit check. That is maybe two days once. Residential's failure mode — silent IP reputation decay — costs you a day of debugging every few weeks instead, and is much harder to bill to anyone.</li>
+</ol>
+<p>Do the arithmetic on your own numbers before deciding. The usual outcome: mobile wins on account-bound flows against hard targets, residential wins on breadth of pages against moderate targets, and most mature teams run both.</p>
+<h2>What mobile does not fix</h2>
+<p>Worth saying plainly, because the marketing never does:</p>
+<ul>
+<li><strong>It does not fix your client.</strong> Wrong TLS fingerprint, contradictory headers, missing cookie jar — a premium mobile exit still gets a 403. The IP is layer one; there are four more.</li>
+<li><strong>It does not make you invisible per request.</strong> It makes you look like one of thousands of handsets doing normal things. A single exit firing 5,000 requests a minute is not normal, whatever its ASN says.</li>
+<li><strong>It does not give you precise geography.</strong> Carrier egress is tied to a metro area, loosely. City-level targeting exists; street-level does not.</li>
+<li><strong>It is not exclusive.</strong> You share the exit with real subscribers. That sharing is precisely why the reputation is good.</li>
+</ul>
+<h2>A default architecture that ages well</h2>
+<p>If you are building this now, start with a router rather than a choice:</p>
+<pre><code>target → classify (scores network? needs JS? page weight?)
+       ├─ no / no / small    → datacenter, by GB
+       ├─ yes / no / any     → residential, rotating
+       └─ yes / yes / any    → mobile with sticky sessions, or an unlock API
+</code></pre>
+<p>Then instrument each target with three numbers: 7-day success rate, average attempts per success, cost per successful page. When one degrades past a threshold, demote the target a tier. This is unglamorous and it is what actually keeps a pipeline alive for years.</p>
+<p>One operational note: keep separate sub-accounts per tier. Sharing credentials across residential and mobile makes every incident ambiguous — you cannot tell whether a block came from a dirty exit or from your own client.</p>
+<h2>The short version</h2>
+<ol>
+<li>If the target scores the network, mobile is the most forgiving and residential is usually enough.</li>
+<li>If the target scores the client, neither product helps until the client is fixed.</li>
+<li>If your work unit is a flow rather than a page, mobile's session model is an asset — and its cost is justified by retries you no longer pay for.</li>
+</ol>
+<p>Everything else is procurement.</p>
+<hr />
+<p class="lede"><em>IPLight runs residential, mobile and static ISP proxies. Billing is per gigabyte rather than per IP or per session, and the mobile pool supports rotating and 5-minute / 1-hour sticky sessions on the same quota. The scenario-by-scenario breakdown — including three cases where mobile is the wrong buy — is in <a href="https://www.iplight.net/docs/mobile-proxy-use-cases.html?lang=en">which businesses actually need mobile proxies</a>.</em></p>
+</article>
+</div></main>
+<footer class="site"><div class="wrap">
+<p>Archived copy. Originally published on <a href="https://dev.to/iplight/mobile-or-residential-three-questions-that-actually-decide-it-33k8">dev.to</a>.</p>
+</div></footer>
+</body>
+</html>
