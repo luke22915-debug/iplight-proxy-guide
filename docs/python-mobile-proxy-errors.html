@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Six Errors You Will Actually Hit Wiring a Mobile Proxy in Python</title>
+<meta name="description" content="Not the error messages the vendor docs imagine. The ones that show up between 1am and 4am.">
+<link rel="canonical" href="https://dev.to/iplight/six-errors-you-will-actually-hit-wiring-a-mobile-proxy-in-python-55il">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Six Errors You Will Actually Hit Wiring a Mobile Proxy in Python">
+<meta property="og:description" content="Not the error messages the vendor docs imagine. The ones that show up between 1am and 4am.">
+<meta property="og:url" content="https://luke22915-debug.github.io/iplight-proxy-guide/python-mobile-proxy-errors.html">
+<link rel="stylesheet" href="assets/style.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Six Errors You Will Actually Hit Wiring a Mobile Proxy in Python", "description": "Not the error messages the vendor docs imagine. The ones that show up between 1am and 4am.", "url": "https://luke22915-debug.github.io/iplight-proxy-guide/python-mobile-proxy-errors.html", "mainEntityOfPage": {"@type": "WebPage", "@id": "https://luke22915-debug.github.io/iplight-proxy-guide/python-mobile-proxy-errors.html"}, "isBasedOn": "https://dev.to/iplight/six-errors-you-will-actually-hit-wiring-a-mobile-proxy-in-python-55il", "author": {"@type": "Person", "name": "IPLight"}}</script>
+</head>
+<body>
+<header class="site"><div class="wrap">
+<a class="brand" href="index.html">Proxy Engineering Notes</a>
+<nav><a href="https://dev.to/iplight/series/47563">dev.to series</a><a href="https://www.iplight.net/">IPLight</a></nav>
+</div></header>
+<main><div class="wrap">
+<article>
+<h1>Six Errors You Will Actually Hit Wiring a Mobile Proxy in Python</h1>
+<div class="meta">Archived from <a href="https://dev.to/iplight/six-errors-you-will-actually-hit-wiring-a-mobile-proxy-in-python-55il">dev.to</a></div>
+<p>Not the error messages the vendor docs imagine. The ones that show up between 1am and 4am.</p>
+<p>Every item below has the same shape: symptom, what it actually means, and the smallest fix. Code is <code>requests</code> unless stated otherwise; <code>httpx</code> and Playwright notes are inline where behaviour differs.</p>
+<hr />
+<h2>1. <code>407 Proxy Authentication Required</code> on a proxy that demonstrably works</h2>
+<p><strong>Symptom.</strong> The vendor's curl example passes. Your Python script gets 407. Same credentials, same host, same port.</p>
+<p><strong>What it means.</strong> Almost always one of two things: the password contains a character your shell swallowed when it was exported, or you built the URL by concatenation and the credentials contain <code>@</code> or <code>:</code>.</p>
+<p><strong>Fix.</strong> Never string-build the proxy URL by hand. Percent-encode, or let the library do it:</p>
+<pre><code class="language-python">from urllib.parse import quote
+
+user = quote(USER, safe=&quot;&quot;)
+pwd = quote(PWD, safe=&quot;&quot;)
+proxy = &quot;http://%s:%s@%s:%s&quot; % (user, pwd, HOST, PORT)
+
+r = requests.get(&quot;https://api.ipify.org&quot;, proxies={&quot;http&quot;: proxy, &quot;https&quot;: proxy}, timeout=15)
+print(r.text)
+</code></pre>
+<p>If it still 407s, print <code>repr(os.environ.get("PROXY_PWD"))</code>. Trailing newline from a <code>.env</code> file is the single most common cause and it is invisible in every log.</p>
+<h2>2. <code>https</code> requests work, <code>http</code> ones leak your real IP</h2>
+<p><strong>Symptom.</strong> <code>https://</code> targets go through the proxy. <code>http://</code> targets return your own IP.</p>
+<p><strong>What it means.</strong> <code>requests</code> keys the proxies dict by scheme. Passing only <code>{"https": ...}</code> is enough to look correct in testing, because you only tested against HTTPS targets.</p>
+<p><strong>Fix.</strong> Always set both keys, as in the snippet above. Then verify with an HTTP (not HTTPS) echo endpoint:</p>
+<pre><code class="language-python">for scheme in (&quot;http&quot;, &quot;https&quot;):
+    r = requests.get(scheme + &quot;://api.ipify.org&quot;, proxies={&quot;http&quot;: proxy, &quot;https&quot;: proxy}, timeout=15)
+    assert r.text.strip() != MY_REAL_IP
+</code></pre>
+<p><code>httpx</code> differs here: it takes a single <code>proxy=</code> for both schemes since 0.26, and <code>proxies=</code> is deprecated. If you migrated and quietly lost HTTP coverage, this is why.</p>
+<h2>3. <code>SSLError</code> / <code>ProxyError</code> only on some requests</h2>
+<p><strong>Symptom.</strong> Intermittent <code>ProxyError: Cannot connect to proxy</code>, or TLS errors that appear under load and disappear on retry.</p>
+<p><strong>What it means.</strong> Usually connection pool exhaustion against the gateway, not a bad proxy. Mobile gateways hold a bounded number of concurrent connections per account, and <code>requests</code> will happily open more sockets than that if your thread pool is large.</p>
+<p><strong>Fix.</strong> Bound the pool and make the failure loud instead of silent:</p>
+<pre><code class="language-python">from requests.adapters import HTTPAdapter
+
+s = requests.Session()
+adapter = HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=0)
+s.mount(&quot;http://&quot;, adapter)
+s.mount(&quot;https://&quot;, adapter)
+</code></pre>
+<p>Set <code>max_retries=0</code> deliberately. Retrying a connection error inside the adapter means you cannot tell a gateway limit from a dead exit, and you lose the ability to rotate on failure. Retry at the layer where you can also change the exit.</p>
+<p>For <code>httpx</code>, the equivalent is <code>limits=httpx.Limits(max_connections=20, max_keepalive_connections=0)</code> — zero keep-alive is important for rotating workloads, see item 5.</p>
+<h2>4. Rotation that does not rotate</h2>
+<p><strong>Symptom.</strong> You send 500 requests through a "rotating" endpoint. The target logs one IP. Or your own check finds 3 distinct IPs across 500 requests.</p>
+<p><strong>What it means.</strong> HTTP keep-alive. One TCP connection carries dozens of requests, and the exit is bound to the connection, not the request. The proxy is rotating correctly; your client is pinning the exit.</p>
+<p><strong>Fix.</strong> Break the connection per request, or per batch:</p>
+<pre><code class="language-python"># per request, simplest
+s = requests.Session()
+s.headers[&quot;Connection&quot;] = &quot;close&quot;
+
+# or per batch: rebuild the session every N calls
+if i % 20 == 0:
+    s.close()
+    s = requests.Session()
+</code></pre>
+<p><strong>Verify by counting, not by trusting:</strong></p>
+<pre><code class="language-python">ips = set()
+for _ in range(100):
+    ips.add(requests.get(&quot;https://api.ipify.org&quot;, proxies=P, timeout=15).text.strip())
+print(len(ips))   # expect ~80+ for a rotating endpoint
+</code></pre>
+<p>If you get 1, the rotation is being defeated client-side. If you get 100 but the target still blocks you, the rotation works and the problem is elsewhere.</p>
+<p>In Playwright the same trap exists at a different layer: <code>browser.new_context(proxy=...)</code> pins the exit to the browser, not the request. To rotate you must recreate the context, which means recreating storage state — plan for that rather than discovering it in production.</p>
+<h2>5. Sticky session returns a different IP mid-flow</h2>
+<p><strong>Symptom.</strong> A logged-in sequence starts returning a logged-out page. Or prices switch currency halfway through a crawl.</p>
+<p><strong>What it means.</strong> Either the sticky window expired, or the carrier moved the handset, or your session token was mistyped and silently fell back to a default region. The proxy is behaving as designed; your code assumed a guarantee that was never given.</p>
+<p><strong>Fix.</strong> Assert the exit at the start of every business action, not on a timer:</p>
+<pre><code class="language-python">def assert_exit(s, expected_ip):
+    ip = s.get(&quot;https://api.ipify.org&quot;, timeout=10).text.strip()
+    if ip != expected_ip:
+        raise ExitChanged(&quot;expected %s got %s&quot; % (expected_ip, ip))
+</code></pre>
+<p>Cost is one ~50-byte request. Benefit is that a silent failure becomes an explicit exception you can act on — re-authenticate, or move the task to a fresh session.</p>
+<p>Also assert region on the first request of every run: fetch the exit IP, resolve its country, compare with what you asked for. Region tokens that are slightly wrong usually do not error, they fall back.</p>
+<h2>6. Works in the browser, 403 in Python, same proxy</h2>
+<p><strong>Symptom.</strong> Paste the proxy into a browser extension, the page loads. Same credentials in <code>requests</code>, you get 403 or a challenge page.</p>
+<p><strong>What it means.</strong> The proxy is fine. Your TLS ClientHello, HTTP/2 settings, and header order differ from Chrome's, and the target fingerprints the client. This is the fourth layer of anti-bot detection and it is the one that makes people buy a more expensive proxy that also does not work.</p>
+<p><strong>Fix, in order of cost:</strong></p>
+<ol>
+<li>Match the surface: <code>User-Agent</code>, <code>Accept</code>, <code>Accept-Language</code>, <code>Accept-Encoding</code>, and header order consistent with a real browser.</li>
+<li>Use a client that mimics the TLS stack: <code>curl_cffi</code> with <code>impersonate="chrome"</code> handles most targets that fingerprint TLS.</li>
+<li>Only then reach for a real browser. Playwright with a persistent context and realistic locale/timezone is the honest last step, and it is expensive per page.</li>
+</ol>
+<p>What not to do: install a stealth plugin and assume it solved it. Stealth patches address a subset of JS-visible signals and change nothing about the TLS handshake.</p>
+<h2>A minimal harness worth keeping</h2>
+<p>Most of the above collapses into one small utility file you write once:</p>
+<pre><code class="language-python">class MobileClient:
+    def __init__(self, user, pwd, host, port, sticky_id=None):
+        self.user = user if not sticky_id else &quot;%s-%s&quot; % (user, sticky_id)
+        self.proxy = &quot;http://%s:%s@%s:%s&quot; % (self.user, quote(pwd, safe=&quot;&quot;), host, port)
+
+    def session(self):
+        s = requests.Session()
+        s.proxies = {&quot;http&quot;: self.proxy, &quot;https&quot;: self.proxy}
+        s.headers.update(BROWSER_HEADERS)
+        return s
+
+    def rotate(self):
+        s = self.session()
+        s.headers[&quot;Connection&quot;] = &quot;close&quot;
+        return s
+</code></pre>
+<p>Then wrap every call with a single decorator that: checks the exit IP, retries once on connection error with a fresh session, and records the exit in your logs. Two hours of work; it removes the entire class of "is it the proxy or my code" evenings.</p>
+<h2>The one-line summary</h2>
+<p>If a mobile proxy misbehaves in Python, the cause is in this order: credentials encoding, missing scheme key, connection pool, keep-alive defeating rotation, silent region fallback, client fingerprint. Check them in that order and you will skip most of the debugging.</p>
+<hr />
+<p class="lede"><em>IPLight's mobile pool supports rotating and 5-minute / 1-hour sticky sessions on the same traffic quota, HTTP and SOCKS5, with country and city-level targeting. The runnable examples for <code>requests</code>, <code>httpx</code>, Selenium and Playwright are in <a href="https://www.iplight.net/docs/mobile-proxy-python.html?lang=en">Mobile proxy in Python</a>.</em></p>
+</article>
+</div></main>
+<footer class="site"><div class="wrap">
+<p>Archived copy. Originally published on <a href="https://dev.to/iplight/six-errors-you-will-actually-hit-wiring-a-mobile-proxy-in-python-55il">dev.to</a>.</p>
+</div></footer>
+</body>
+</html>
