@@ -1,52 +1,22 @@
-# proxy-examples
+# IPLight — Proxy Engineering Notes (archive)
 
-Minimal, copy-paste examples for using **residential / datacenter proxies** with Python, Playwright and Puppeteer — including session stickiness, retry policy and traffic-saving tricks.
+Static archive of a four-part series originally published on **dev.to**.
+Each page declares the original as its `canonical`, so search engines credit the source.
 
-Maintained alongside [IPLight](https://www.iplight.net) (dynamic residential from $1.20/GB, static ISP from $3/IP/mo), but everything here is vendor-neutral: you only change the gateway host and username format.
+Live site: <https://luke22915-debug.github.io/iplight-proxy-guide/>
 
-## What's inside
+| # | Article | Original |
+|---|---------|----------|
+| 1 | Your Proxy Pool Isn't Broken. Your Client Is. | https://dev.to/iplight/your-proxy-pool-isnt-broken-your-client-is-4m74 |
+| 2 | The $10 Bill Nobody Puts in the Scraping Budget | https://dev.to/iplight/the-10-bill-nobody-puts-in-the-scraping-budget-3l4d |
+| 3 | Mobile or Residential? Three Questions That Actually Decide It | https://dev.to/iplight/mobile-or-residential-three-questions-that-actually-decide-it-33k8 |
+| 4 | Six Errors You Will Actually Hit Wiring a Mobile Proxy in Python | https://dev.to/iplight/six-errors-you-will-actually-hit-wiring-a-mobile-proxy-in-python-55il |
 
-| File | What it shows |
-|---|---|
-| `python_requests.py` | Session reuse, proxy auth with URL-encoded credentials, retry split by status code |
-| `playwright_proxy.py` | Launch-level proxy auth, timezone/locale alignment, `navigator.webdriver` note |
-| `puppeteer_proxy.js` | Node equivalent with page-level request blocking |
-| `sticky_sessions.py` | Pinning one exit IP per task via session suffix in the username |
-| `adaptive_concurrency.py` | Concurrency that shrinks when success rate drops |
+Series on dev.to: https://dev.to/iplight/series/47563
 
-## Quick start
+## Layout
 
-```bash
-export PROXY_HOST=gateway.example.com
-export PROXY_PORT=8000
-export PROXY_USER=your-user
-export PROXY_PASS=your-pass
-python python_requests.py https://httpbin.org/ip
-```
+- `docs/` — published by GitHub Pages (branch `main`, path `/docs`)
+- `docs/assets/style.css` — single stylesheet, no external dependencies
 
-## The four mistakes that cost the most
-
-1. **Unencoded credentials.** A password containing `@`, `:`, `#` or `/` must be URL-encoded, or auth silently fails with `407`.
-2. **No session pinning.** Dynamic pools rotate IPs per request. Login flows break unless you pin a session ID.
-3. **Reusing browser contexts.** Cookies leak between tasks and every task looks compromised. One context per task.
-4. **Retrying 403 blindly.** A 403 is usually a bot check, not a proxy failure. Detect the challenge page before you spend more traffic.
-
-## Cost control
-
-Billed per GB? Block what you don't need:
-
-```python
-ctx.route("**/*", lambda r: r.abort()
-          if r.request.resource_type in ("image", "font", "media")
-          else r.continue_())
-```
-
-This routinely cuts traffic by 40–70% on content-heavy pages.
-
-## Legal
-
-These examples are for collecting publicly available data and for testing your own endpoints. Respect `robots.txt`, rate limits and the target site's terms of service. Do not use them to bypass access controls, scrape personal data, or commit fraud.
-
-## License
-
-MIT
+Built from the same Markdown sources as the dev.to posts.
