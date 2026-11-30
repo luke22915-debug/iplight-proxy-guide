@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Your Proxy Pool Isn't Broken. Your Client Is.</title>
+<meta name="description" content="A field guide to the five layers anti-bot systems actually score — and why changing providers fixes exactly one of them.">
+<link rel="canonical" href="https://dev.to/iplight/your-proxy-pool-isnt-broken-your-client-is-4m74">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Your Proxy Pool Isn't Broken. Your Client Is.">
+<meta property="og:description" content="A field guide to the five layers anti-bot systems actually score — and why changing providers fixes exactly one of them.">
+<meta property="og:url" content="https://luke22915-debug.github.io/iplight-proxy-guide/proxy-pool-isnt-broken.html">
+<link rel="stylesheet" href="assets/style.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Your Proxy Pool Isn't Broken. Your Client Is.", "description": "A field guide to the five layers anti-bot systems actually score — and why changing providers fixes exactly one of them.", "url": "https://luke22915-debug.github.io/iplight-proxy-guide/proxy-pool-isnt-broken.html", "mainEntityOfPage": {"@type": "WebPage", "@id": "https://luke22915-debug.github.io/iplight-proxy-guide/proxy-pool-isnt-broken.html"}, "isBasedOn": "https://dev.to/iplight/your-proxy-pool-isnt-broken-your-client-is-4m74", "author": {"@type": "Person", "name": "IPLight"}}</script>
+</head>
+<body>
+<header class="site"><div class="wrap">
+<a class="brand" href="index.html">Proxy Engineering Notes</a>
+<nav><a href="https://dev.to/iplight/series/47563">dev.to series</a><a href="https://www.iplight.net/">IPLight</a></nav>
+</div></header>
+<main><div class="wrap">
+<article>
+<h1>Your Proxy Pool Isn't Broken. Your Client Is.</h1>
+<div class="meta">Archived from <a href="https://dev.to/iplight/your-proxy-pool-isnt-broken-your-client-is-4m74">dev.to</a></div>
+<p class="lede"><em>A field guide to the five layers anti-bot systems actually score — and why changing providers fixes exactly one of them.</em></p>
+<hr />
+<p>There is a specific Slack message that every data team sends eventually:</p>
+<blockquote>
+<p>"The proxies stopped working."</p>
+</blockquote>
+<p>Nine times out of ten, they haven't. I have watched this diagnosis go wrong for years, and it is expensive: teams rotate providers, buy more IPs, add another vendor, and the failure rate does not move. Then someone finally opens a browser, loads the same URL through the same exit, and it works perfectly.</p>
+<p>That single observation is the whole article. If the IP works in a browser and fails in your script, the IP was never the problem.</p>
+<p>The useful mental model is that anti-bot systems score five layers, in order of how early they see you. A proxy can influence the first one. The other four belong to your client.</p>
+<h2>Layer 1 — the network identity</h2>
+<p>Before a byte of content is exchanged, the exit IP is already scored. The system looks at the ASN, the registration of the range, whether it appears in abuse feeds, how many distinct accounts recently used it, and whether it belongs to a hosting provider or an access network.</p>
+<p>This is the layer everyone knows about, and it is the one a proxy purchase actually addresses. It is also where the differences between exit types come from:</p>
+<table>
+<thead>
+<tr>
+<th>Exit type</th>
+<th>Typical reputation</th>
+<th>Usual response</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Datacenter / IDC</td>
+<td>Low — the ASN announces itself as hosting</td>
+<td>Blocked outright, or a challenge you cannot pass</td>
+</tr>
+<tr>
+<td>Residential broadband</td>
+<td>Medium — a real ISP, but the ranges get recycled</td>
+<td>Challenge, rate limit, gradual degradation</td>
+</tr>
+<tr>
+<td>Mobile 4G/5G</td>
+<td>High — shared with real handsets</td>
+<td>Fewer challenges; limits usually apply to behaviour</td>
+</tr>
+</tbody>
+</table>
+<p>Note the middle row carefully. Residential is not a magic word. A residential range that has been used by ten thousand scraping jobs has a <em>worse</em> reputation than a clean datacenter IP on a site that doesn't care about ASNs. Reputation is a history, not a category.</p>
+<h2>Layer 2 — the TLS handshake</h2>
+<p>Before HTTP exists, your client offers a list of cipher suites, curves, extensions — and the order it presents them in. That offering is a fingerprint (JA3, JA4, and newer formats).</p>
+<p>Here is the part people miss: a mismatch is a stronger signal than any single value. A request claiming to be Chrome 120 while offering the cipher suite of a Python HTTP library is not "a slightly unusual browser". It is a contradiction, and contradictions are exactly what a classifier is good at finding.</p>
+<p>This is the layer where <code>requests.get()</code> against a browser-only endpoint usually dies. You can set every header correctly and still fail, because headers are layer 3 and the handshake happened before them.</p>
+<p><strong>What actually fixes it:</strong> a client that genuinely mimics a browser's TLS behaviour — <code>curl_cffi</code> with a browser profile, or a patched TLS stack. Not a header that says "Chrome".</p>
+<p><strong>What makes it worse:</strong> manually setting <code>User-Agent</code> to a real browser while keeping the library's handshake. That combination is more detectable than being honest, because it creates the contradiction deliberately.</p>
+<p>A practical first step before blaming anyone: send the same request from a real browser and from your script, both through the same exit, and compare them on a fingerprint-check page. The diff tells you which layer you are losing at.</p>
+<h2>Layer 3 — HTTP/2 settings and header order</h2>
+<p>Real browsers emit HTTP/2 settings — window size, max concurrent streams, pseudo-header order — in a stable pattern, and send headers in a stable order with consistent casing. An HTTP/1.1 client that puts <code>User-Agent</code> before <code>Host</code>, or omits <code>Sec-Fetch-*</code> entirely, looks like exactly what it is.</p>
+<p>Most HTTP/2-capable stacks let you observe this cheaply. Do it once per target, record the expected pattern, and stop guessing.</p>
+<h2>Layer 4 — cookies and state</h2>
+<p>A first request with no cookies is normal. The tenth request with no cookies is not.</p>
+<p>Anti-bot systems typically set a clearance cookie on first contact and then expect it back. A client with no cookie jar re-earns a challenge on every single request — which reads as "extremely suspicious traffic" while looking, in your logs, like "the proxy is failing intermittently".</p>
+<p>This is the most common cause of "it works in the browser but not in my script", and it is also the cheapest to fix:</p>
+<pre><code class="language-python">import requests
+
+s = requests.Session()                 # one jar for the whole run
+s.proxies = {&quot;http&quot;: PROXY, &quot;https&quot;: PROXY}
+s.headers.update({
+    &quot;Accept-Language&quot;: &quot;en-US,en;q=0.9&quot;,
+    &quot;Accept-Encoding&quot;: &quot;gzip, deflate, br&quot;,
+})
+s.get(&quot;https://example.com/&quot;)           # earns the clearance cookie
+r = s.get(&quot;https://example.com/data&quot;)   # carries it
+</code></pre>
+<p>If your success rate jumps the moment you stop calling <code>requests.get()</code> and start reusing a <code>Session</code>, you were never fighting the IP.</p>
+<h2>Layer 5 — behaviour</h2>
+<p>If the first four layers are consistent, what remains is what you do with them.</p>
+<p>Request rate per exit. Navigation order. Whether you ever load CSS or images. How fast you move between pages. Whether the same path is hit in a perfect loop. All of it is observable, and all of it is your client's signature.</p>
+<p>The rule I keep coming back to: distribute across exits at roughly the rate a real user of that connection would generate. A single mobile IP making 5,000 requests a minute is not behaving like a phone, no matter how good its ASN is. That is why mobile forces better engineering on you — each session is a physical handset, so you naturally end up pacing.</p>
+<h2>The table that ends the argument</h2>
+<table>
+<thead>
+<tr>
+<th>Problem</th>
+<th>Does a better proxy help?</th>
+<th>What actually fixes it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Datacenter ASN blocked</td>
+<td><strong>Yes</strong></td>
+<td>Move to residential or mobile exits</td>
+</tr>
+<tr>
+<td>Range reputation degraded</td>
+<td><strong>Partly</strong></td>
+<td>Rotate exits; reserve sticky sessions for flows that need them</td>
+</tr>
+<tr>
+<td>Broken TLS fingerprint</td>
+<td><strong>No</strong></td>
+<td>A browser-mimicking client, or a real browser</td>
+</tr>
+<tr>
+<td>Contradictory headers</td>
+<td><strong>No</strong></td>
+<td>Make headers match the client you claim to be</td>
+</tr>
+<tr>
+<td>Dropped cookie jar</td>
+<td><strong>No</strong></td>
+<td>A persistent session object</td>
+</tr>
+<tr>
+<td>Request rate too high</td>
+<td><strong>Partly</strong></td>
+<td>Slow down and distribute — more exits help, pacing helps more</td>
+</tr>
+<tr>
+<td>A JS challenge that must execute</td>
+<td><strong>Partly</strong></td>
+<td>A real browser, or an unlock API that handles it server-side</td>
+</tr>
+</tbody>
+</table>
+<p>The pattern is clean: <strong>a proxy solves identity. Everything your client says about itself, and everything it does, is yours.</strong></p>
+<h2>Why this matters commercially</h2>
+<p>Teams routinely spend months and five figures on the one layer that a purchase can fix, while losing 20–40% of requests to the four layers that a purchase cannot touch.</p>
+<p>Before the next provider renewal, do this instead:</p>
+<ol>
+<li>Take your three worst-performing targets.</li>
+<li>For each, load the page once in a real browser through the same exit.</li>
+<li>If it works, the problem is your client. Stop shopping.</li>
+<li>If it fails in both, the target is genuinely evaluating the network — now a different exit type is worth paying for.</li>
+</ol>
+<p>That four-step check has saved more budget in my experience than any price negotiation.</p>
+<hr />
+<p><em>IPLight publishes a <a href="https://www.iplight.net/en/pool-report">live pool report</a> and a deeper write-up of these five layers in the <a href="https://www.iplight.net/docs/anti-bot-systems.html?lang=en">anti-bot detection guide</a>. Residential traffic starts at $1.20/GB; mobile 4G/5G from $2.00/GB. If your team is at the point where client-side engineering has become the bottleneck, the <a href="https://www.iplight.net/en/web-unlocker">Web Unlocker API</a> is in early access — it moves layers 2–5 to the server and bills per successful request.</em></p>
+</article>
+</div></main>
+<footer class="site"><div class="wrap">
+<p>Archived copy. Originally published on <a href="https://dev.to/iplight/your-proxy-pool-isnt-broken-your-client-is-4m74">dev.to</a>.</p>
+</div></footer>
+</body>
+</html>
