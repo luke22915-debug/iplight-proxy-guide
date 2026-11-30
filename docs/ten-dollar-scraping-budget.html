@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The $10 Bill Nobody Puts in the Scraping Budget</title>
+<meta name="description" content="Traffic costs almost nothing. Everything that happens after the request fails is where the money actually goes.">
+<link rel="canonical" href="https://dev.to/iplight/the-10-bill-nobody-puts-in-the-scraping-budget-3l4d">
+<meta property="og:type" content="article">
+<meta property="og:title" content="The $10 Bill Nobody Puts in the Scraping Budget">
+<meta property="og:description" content="Traffic costs almost nothing. Everything that happens after the request fails is where the money actually goes.">
+<meta property="og:url" content="https://luke22915-debug.github.io/iplight-proxy-guide/ten-dollar-scraping-budget.html">
+<link rel="stylesheet" href="assets/style.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "The $10 Bill Nobody Puts in the Scraping Budget", "description": "Traffic costs almost nothing. Everything that happens after the request fails is where the money actually goes.", "url": "https://luke22915-debug.github.io/iplight-proxy-guide/ten-dollar-scraping-budget.html", "mainEntityOfPage": {"@type": "WebPage", "@id": "https://luke22915-debug.github.io/iplight-proxy-guide/ten-dollar-scraping-budget.html"}, "isBasedOn": "https://dev.to/iplight/the-10-bill-nobody-puts-in-the-scraping-budget-3l4d", "author": {"@type": "Person", "name": "IPLight"}}</script>
+</head>
+<body>
+<header class="site"><div class="wrap">
+<a class="brand" href="index.html">Proxy Engineering Notes</a>
+<nav><a href="https://dev.to/iplight/series/47563">dev.to series</a><a href="https://www.iplight.net/">IPLight</a></nav>
+</div></header>
+<main><div class="wrap">
+<article>
+<h1>The $10 Bill Nobody Puts in the Scraping Budget</h1>
+<div class="meta">Archived from <a href="https://dev.to/iplight/the-10-bill-nobody-puts-in-the-scraping-budget-3l4d">dev.to</a></div>
+<p class="lede"><em>Traffic costs almost nothing. Everything that happens after the request fails is where the money actually goes.</em></p>
+<hr />
+<p>Ask a data team what their scraping infrastructure costs and you will usually get a number in the low hundreds of dollars a month. Proxies, a couple of servers, maybe a solver subscription. Then ask how many engineer-hours went into it last quarter, and the conversation changes.</p>
+<p>I want to do that arithmetic in public, because the gap between those two numbers is where most build-versus-buy decisions get made badly.</p>
+<h2>Start with the number everyone quotes</h2>
+<p>Take a job of 100,000 pages. With images and media blocked, an average page is roughly 90 KB. Through dynamic residential at $1.20/GB:</p>
+<pre><code>100,000 pages × 90 KB  = 9,000,000 KB
+                       = 9,000 MB
+                       = 9 GB
+9 GB × $1.20/GB        = $10.80
+</code></pre>
+<p>Ten dollars and eighty cents. That is the entire traffic bill for a hundred thousand pages.</p>
+<p>Which means something uncomfortable: <strong>at this scale, the per-gigabyte price is not a meaningful business variable.</strong> You could negotiate a 30% discount and save three dollars. You could switch to a cheaper provider and save four. Meanwhile, one engineer spending four hours a month on retry logic costs more than the traffic for the entire year.</p>
+<p>This is why arguing about proxy pricing at the 10 GB tier is a category error. You are not buying bandwidth. You are buying the avoidance of engineering.</p>
+<h2>Now the line items that never appear</h2>
+<p>Here is what a working DIY stack actually contains, in the order teams usually discover them:</p>
+<p><strong>Per-site retry policy.</strong> A 403 means different things in different targets. One site is telling you the IP is bad; another is telling you the session is missing; a third is telling you the endpoint moved. You end up with a policy per target, and a policy per target needs a test per target, and tests need fixtures, and fixtures rot.</p>
+<p><strong>A challenge path per anti-bot vendor.</strong> Cloudflare, Akamai, DataDome, PerimeterX — each behaves differently, each updates on its own schedule, and the update does not come with a changelog. This is the item people underestimate most, because it is not a build cost, it is a permanent maintenance line.</p>
+<p><strong>Fingerprint management.</strong> TLS library, HTTP/2 settings, header order, canvas noise, WebGL noise. Get the IP rotation right while the fingerprint stays constant, and your pool "mysteriously stops working" — which is the single most common diagnosis I see in support tickets, and it is never the pool.</p>
+<p><strong>A success metric you actually trust.</strong> Without one you cannot distinguish "blocked" from "genuinely empty page". A 200 response with a challenge in the body is the most expensive kind of bug: the pipeline stays green while the dataset fills with garbage.</p>
+<p><strong>Queueing, backoff, and per-site concurrency limits.</strong> So one hard target cannot starve the other nineteen.</p>
+<p><strong>Backfill.</strong> The one nobody budgets. When a target fails 3% of the time and nobody notices for a week, the cost is not the failed requests. It is the person who eventually notices, the investigation, and the re-run.</p>
+<h2>What that list costs</h2>
+<p>I am not going to invent a salary number, because it varies wildly. Do it with your own:</p>
+<pre><code>engineer-hours per month on scraping infra   ×  your loaded hourly rate
++ solver subscription (if used)
++ failed-attempt traffic (often 1.3–2.0× successful traffic on hard targets)
++ backfill and incident time
+= the real monthly cost
+</code></pre>
+<p>For most small teams the first line alone dominates everything else by an order of magnitude. The traffic bill is a rounding error next to it.</p>
+<h2>The asymmetry that decides it</h2>
+<p>There are two very different business situations that look identical in a spreadsheet:</p>
+<p><strong>Situation A — the scraper is the product.</strong> Your competitive advantage <em>is</em> the data pipeline. Every hour you spend on anti-bot is an hour of R&amp;D, and you should absolutely build it, because the capability is the moat.</p>
+<p><strong>Situation B — the scraper feeds the product.</strong> The data is an input to something else: a pricing model, a monitoring dashboard, a research report. Here every hour on anti-bot is an hour <em>not</em> spent on the thing customers pay for.</p>
+<p>The build-versus-buy question is not about traffic volume. It is about which situation you are in, and teams in Situation B routinely build as if they were in Situation A — because building is more interesting than buying.</p>
+<h2>The honest case for building</h2>
+<p>To be fair to the DIY side, there are real situations where owning the stack wins:</p>
+<ul>
+<li><strong>A handful of stable targets.</strong> One retry policy, no solver, no vendor churn. The maintenance line stays near zero.</li>
+<li><strong>You need a real browser.</strong> Clicking, scrolling, filling forms, screenshots. An unlock API returns HTML; it does not drive a page. If the payload only appears after interaction, no API will save you.</li>
+<li><strong>Very high volume with high success already.</strong> At scale, per-request pricing has to beat per-GB pricing <em>plus</em> near-zero failure. Sometimes it doesn't.</li>
+<li><strong>Regulatory or contractual constraints</strong> on where the egress happens. Then the question is closed before it starts.</li>
+</ul>
+<p>None of these are "proxies are cheaper". They are all statements about where the complexity budget should live.</p>
+<h2>A migration path that doesn't throw anything away</h2>
+<p>The useful thing about the unlock-endpoint model is that it authenticates exactly like a proxy — username and password against an HTTPS endpoint, target URL as the request target. In most codebases the migration is a string change:</p>
+<pre><code class="language-python">import requests
+
+# before: your own pool, your own retry chain
+# proxy = &quot;http://user:pass@residential-gateway:port&quot;
+
+# after: the unlock endpoint
+proxy = &quot;http://username:password@unlock-host:port&quot;
+
+r = requests.get(&quot;https://example.com/any-page&quot;,
+                 proxies={&quot;http&quot;: proxy, &quot;https&quot;: proxy}, timeout=30)
+print(r.status_code)
+print(r.text[:200])
+</code></pre>
+<p>Keep the URL list, keep the parser, change the transport. Route the two or three targets where your own pool is genuinely better back to the pool. The two paths coexist on the same code line.</p>
+<p>That is the actual decision: not "build or buy", but <strong>which targets deserve your own engineering</strong>.</p>
+<h2>Three questions for the next renewal</h2>
+<ol>
+<li>What did we spend on the scraping stack last quarter, including engineering time?</li>
+<li>What percentage of that was traffic, and what percentage was failure handling?</li>
+<li>For our three hardest targets, does the page load in a real browser through the same exit?</li>
+</ol>
+<p>If the answer to (3) is yes, you have a client problem, not a proxy problem — and no renewal will fix it. If the answer to (1) is dominated by anything other than traffic, you are already paying for an unlock API, you are just paying it in salaries.</p>
+<hr />
+<p><em>IPLight runs residential, mobile and ISP proxies and is opening early access to a per-request <a href="https://www.iplight.net/en/web-unlocker">Web Unlocker API</a>. The full build-vs-buy breakdown, including the per-request arithmetic, is in <a href="https://www.iplight.net/docs/web-unlocker-vs-proxies.html?lang=en">Web Unlocker vs a DIY proxy pool</a>.</em></p>
+</article>
+</div></main>
+<footer class="site"><div class="wrap">
+<p>Archived copy. Originally published on <a href="https://dev.to/iplight/the-10-bill-nobody-puts-in-the-scraping-budget-3l4d">dev.to</a>.</p>
+</div></footer>
+</body>
+</html>
