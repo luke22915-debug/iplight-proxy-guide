@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://luke22915-debug.github.io/iplight-proxy-guide/sitemap.xml
